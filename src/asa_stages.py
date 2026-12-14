@@ -1397,6 +1397,16 @@ class Aggregator:
                     sample_counter = len(self.run_json_groups) + 1
                     found_any = True
 
+        # Result tables found only by the fallback walk sit outside any
+        # recognised classification dir. Archives stored by the pre-6.0.0
+        # site keep AC's and AA's output in one flat dir, which Stage 3 claims
+        # as an AA results dir or an AUX dir before it can see the AC files.
+        # Consolidation reads these dirs instead (_ac_source_dirs), so their
+        # BEDs, gene lists and tables reach consolidated_classification/.
+        self._loose_ac_dirs: List[str] = (
+            [] if self.classification_dirs else
+            sorted({os.path.dirname(p) for p in seen_result_tables}))
+
         if not found_any:
             self._abort(
                 "No *_result_table.tsv files found. "
@@ -2162,10 +2172,13 @@ class Aggregator:
         """
         print(f"  Building consolidated classification for project '{self.project_name}'...")
 
-        if not self.classification_dirs:
+        if not self._ac_source_dirs:
             print("  Warning: no classification dirs found — "
                   "consolidated_classification/ will be empty.")
             return
+        if not self.classification_dirs:
+            print(f"  No classification dirs; consolidating from the "
+                  f"{len(self._loose_ac_dirs)} dir(s) that hold the result tables.")
 
         for target in AC_MERGE_TARGETS:
             suffix   = target["suffix"]
@@ -2185,6 +2198,13 @@ class Aggregator:
             else:
                 out_path = os.path.join(self.classif_dir, out_name)
                 self._merge_ac_tsvs(suffix, out_path, has_header=has_hdr)
+
+    @property
+    def _ac_source_dirs(self) -> List[str]:
+        """Where consolidation reads AC output: the classification dirs, or,
+        when Stage 3 found none, the dirs holding the result tables Stage 4
+        parsed."""
+        return self.classification_dirs or getattr(self, "_loose_ac_dirs", [])
 
     def _merge_ac_tsvs(self, suffix: str, out_path: str,
                         has_header: Optional[bool]) -> None:
@@ -2390,7 +2410,7 @@ class Aggregator:
         them flat into out_dir.
         """
         search_dirs: List[str] = (
-            list(self.classification_dirs)
+            list(self._ac_source_dirs)
             + list(self._files_dirs.values())
             + [rec.aa_results_dir for rec in self.sample_registry.values()
                if rec.aa_results_dir and os.path.isdir(rec.aa_results_dir)]
@@ -2430,7 +2450,7 @@ class Aggregator:
         """
         found = []
         seen = set()
-        for cls_dir in self.classification_dirs:
+        for cls_dir in self._ac_source_dirs:
             try:
                 for fname in os.listdir(cls_dir):
                     if fname.endswith(suffix) and not fname.startswith("."):
@@ -2449,7 +2469,7 @@ class Aggregator:
         """
         found = []
         seen = set()
-        for cls_dir in self.classification_dirs:
+        for cls_dir in self._ac_source_dirs:
             try:
                 for dname in os.listdir(cls_dir):
                     if dname.endswith(suffix) and not dname.startswith("."):

@@ -28,7 +28,7 @@ from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 
-__version__ = "8.3.1"
+__version__ = "8.4.0"
 
 # ---------------------------------------------------------------------------
 # Constants

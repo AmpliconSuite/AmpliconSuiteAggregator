@@ -52,6 +52,9 @@ from asa_aggregator import (
 )
 
 from asa_aggregator import __version__
+from asa_unknown_amp_mode import (
+    UNKNOWN_AMP_MODE_KEY, is_region_bed, unknown_amp_mode_regions,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -2781,9 +2784,13 @@ class Aggregator:
                                 for i, rows in enumerate(ordered_groups, 1)}
 
         # ── Write run.json ────────────────────────────────────────────────
+        run_json = {"runs": self.run_json_groups}
+        regions = self._unknown_amp_mode_block()
+        if regions is not None:
+            run_json[UNKNOWN_AMP_MODE_KEY] = regions
         run_json_path = os.path.join(self.results_dir, "run.json")
         with open(run_json_path, "w") as fh:
-            json.dump({"runs": self.run_json_groups}, fh, indent=2, sort_keys=True)
+            json.dump(run_json, fh, indent=2, sort_keys=True)
         print(f"  Wrote run.json  ({processed} feature rows, "
               f"{len(self.run_json_groups)} sample key(s))")
 
@@ -2813,6 +2820,40 @@ class Aggregator:
     # ------------------------------------------------------------------
     # Stage 6 helpers
     # ------------------------------------------------------------------
+
+    def _unknown_amp_mode_block(self) -> Optional[dict]:
+        """
+        AC's adjacent unknown amplification mode regions, from the
+        consolidated gene list and BED dir (already under final sample names,
+        since deep rename runs before Stage 6).
+
+        Returns None, and run.json leaves the key out, if the regions could
+        not be worked out at all. A missing key then means "not known", the
+        same as for an archive built before this existed. It never aborts
+        the aggregation.
+        """
+        try:
+            gene_list = os.path.join(self.classif_dir,
+                                     f"{self.project_name}_gene_list.tsv")
+            bed_dir = os.path.join(self.classif_dir,
+                                   f"{self.project_name}_classification_bed_files")
+            beds = ([os.path.join(bed_dir, f) for f in os.listdir(bed_dir)
+                     if is_region_bed(f)] if os.path.isdir(bed_dir) else [])
+            block = unknown_amp_mode_regions(
+                [gene_list] if os.path.isfile(gene_list) else [], beds,
+                (row for rows in self.run_json_groups.values() for row in rows),
+                relative_to=self.results_dir)
+        except Exception as exc:  # never fail an aggregation over this
+            print(f"  Warning: could not read adjacent unknown amplification mode "
+                  f"regions ({type(exc).__name__}: {exc}); run.json leaves them out.")
+            return None
+        rep = block["report"]
+        print(f"  Adjacent unknown amplification mode regions: {rep['regions']} "
+              f"({rep['regions_without_bed']} without a BED, "
+              f"{len(rep['dropped_without_parent'])} dropped without an ecDNA/BFB parent)")
+        for skipped in rep["gene_lists_skipped"] + rep["beds_skipped"]:
+            print(f"  Warning: skipped {skipped['file']}: {skipped['error']}")
+        return block
 
     def _resolve_paths(self, row: dict, rec: Optional[SampleRecord]) -> None:
         """

@@ -8,6 +8,7 @@ Aggregates results from [AmpliconSuite-pipeline](https://github.com/AmpliconSuit
 - Supports batch sample renaming via a name map file.
 - Can include auxiliary files alongside the upload; place them in a directory containing a file named `AUX_DIR`.
 - Archive packaging is deterministic: unchanged member names, contents, and executable flags produce byte-identical archives within the same Python/zlib build. Archives don't keep file timestamps or owners (mtimes are 0); AmpliconRepository records when each project version was created. Sample keys in `run.json` are numbered by final sample name, including after renaming.
+- `run.json` carries AmpliconClassifier's adjacent unknown amplification mode regions (`unknown_N`: the amplified segments of an ecDNA/BFB amplicon outside the ecDNA/BFB itself) in an `unknown_amp_mode` block, attached to their parent ecDNA/BFB features (8.4.0+).
 
 ## Installation
 

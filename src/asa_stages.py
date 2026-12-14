@@ -2885,6 +2885,18 @@ class Aggregator:
             f"{self.project_name}_classification_bed_files")
         row["Feature BED file"] = self._resolve_from_dir(
             feat_bed_basename, bed_files_dir)
+        # AC names a feature's BED after its Feature ID. Deep rename renames
+        # the BED and patches the Feature ID, but the result table keeps AC's
+        # original path, so reaggregating a renamed project's output finds
+        # the old name in the path and no file under it. Fall back to the
+        # name AC would have given it under the final sample name.
+        if not_provided(row["Feature BED file"]):
+            feature_id = str(row.get("Feature ID", ""))
+            if effective_sname != sname and feature_id.startswith(sname + "_"):
+                feature_id = effective_sname + feature_id[len(sname):]
+            if feature_id and not not_provided(feature_id):
+                row["Feature BED file"] = self._resolve_from_dir(
+                    f"{feature_id}_intervals.bed", bed_files_dir)
 
         # ── CNV BED file ─────────────────────────────────────────────────
         # Always use the uncompressed copy placed by Stage 5.

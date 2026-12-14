@@ -230,25 +230,4 @@ def test_run_json_carries_regions_under_final_names(tmp_path, rename):
     # Reaggregating the output gives the same regions.
     again = members(run_cli(tmp_path / "reaggregate", first))
     assert json.loads(again["results/run.json"])[UNKNOWN_AMP_MODE_KEY] == block
-    if not rename:  # see test_reaggregating_a_renamed_project_keeps_feature_beds
-        assert again == contents
-
-
-@pytest.mark.xfail(strict=True, reason=(
-    "Known, not yet fixed: after --name_map, the consolidated result table still names "
-    "the feature BED by the old sample name, so reaggregating the output resolves "
-    "'Feature BED file' to 'Not Provided'."))
-def test_reaggregating_a_renamed_project_keeps_feature_beds(tmp_path):
-    source = tmp_path / "input"
-    featureless.build_project(source)
-    add_ac_region_files(source)
-    names = tmp_path / "names.tsv"
-    names.write_text("SYNTH_focal\tRenamed\n")
-    first = run_cli(tmp_path / "first", source, "--name_map", str(names))
-    second = run_cli(tmp_path / "reaggregate", first)
-
-    def feature_bed(archive):
-        return {r["Feature ID"]: r["Feature BED file"]
-                for rows in runs(members(archive)).values() for r in rows}
-    assert feature_bed(first)["Renamed_amplicon1_ecDNA_1"] != "Not Provided"
-    assert feature_bed(second) == feature_bed(first)
+    assert again == contents

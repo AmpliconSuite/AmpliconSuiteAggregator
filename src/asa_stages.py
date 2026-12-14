@@ -52,6 +52,9 @@ from asa_aggregator import (
 )
 
 from asa_aggregator import __version__
+from asa_unknown_amp_mode import (
+    UNKNOWN_AMP_MODE_KEY, is_region_bed, unknown_amp_mode_regions,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -1394,6 +1397,16 @@ class Aggregator:
                     sample_counter = len(self.run_json_groups) + 1
                     found_any = True
 
+        # Result tables found only by the fallback walk sit outside any
+        # recognised classification dir. Archives stored by the pre-6.0.0
+        # site keep AC's and AA's output in one flat dir, which Stage 3 claims
+        # as an AA results dir or an AUX dir before it can see the AC files.
+        # Consolidation reads these dirs instead (_ac_source_dirs), so their
+        # BEDs, gene lists and tables reach consolidated_classification/.
+        self._loose_ac_dirs: List[str] = (
+            [] if self.classification_dirs else
+            sorted({os.path.dirname(p) for p in seen_result_tables}))
+
         if not found_any:
             self._abort(
                 "No *_result_table.tsv files found. "
@@ -2159,10 +2172,13 @@ class Aggregator:
         """
         print(f"  Building consolidated classification for project '{self.project_name}'...")
 
-        if not self.classification_dirs:
+        if not self._ac_source_dirs:
             print("  Warning: no classification dirs found — "
                   "consolidated_classification/ will be empty.")
             return
+        if not self.classification_dirs:
+            print(f"  No classification dirs; consolidating from the "
+                  f"{len(self._loose_ac_dirs)} dir(s) that hold the result tables.")
 
         for target in AC_MERGE_TARGETS:
             suffix   = target["suffix"]
@@ -2182,6 +2198,13 @@ class Aggregator:
             else:
                 out_path = os.path.join(self.classif_dir, out_name)
                 self._merge_ac_tsvs(suffix, out_path, has_header=has_hdr)
+
+    @property
+    def _ac_source_dirs(self) -> List[str]:
+        """Where consolidation reads AC output: the classification dirs, or,
+        when Stage 3 found none, the dirs holding the result tables Stage 4
+        parsed."""
+        return self.classification_dirs or getattr(self, "_loose_ac_dirs", [])
 
     def _merge_ac_tsvs(self, suffix: str, out_path: str,
                         has_header: Optional[bool]) -> None:
@@ -2387,7 +2410,7 @@ class Aggregator:
         them flat into out_dir.
         """
         search_dirs: List[str] = (
-            list(self.classification_dirs)
+            list(self._ac_source_dirs)
             + list(self._files_dirs.values())
             + [rec.aa_results_dir for rec in self.sample_registry.values()
                if rec.aa_results_dir and os.path.isdir(rec.aa_results_dir)]
@@ -2427,7 +2450,7 @@ class Aggregator:
         """
         found = []
         seen = set()
-        for cls_dir in self.classification_dirs:
+        for cls_dir in self._ac_source_dirs:
             try:
                 for fname in os.listdir(cls_dir):
                     if fname.endswith(suffix) and not fname.startswith("."):
@@ -2446,7 +2469,7 @@ class Aggregator:
         """
         found = []
         seen = set()
-        for cls_dir in self.classification_dirs:
+        for cls_dir in self._ac_source_dirs:
             try:
                 for dname in os.listdir(cls_dir):
                     if dname.endswith(suffix) and not dname.startswith("."):
@@ -2781,9 +2804,13 @@ class Aggregator:
                                 for i, rows in enumerate(ordered_groups, 1)}
 
         # ── Write run.json ────────────────────────────────────────────────
+        run_json = {"runs": self.run_json_groups}
+        regions = self._unknown_amp_mode_block()
+        if regions is not None:
+            run_json[UNKNOWN_AMP_MODE_KEY] = regions
         run_json_path = os.path.join(self.results_dir, "run.json")
         with open(run_json_path, "w") as fh:
-            json.dump({"runs": self.run_json_groups}, fh, indent=2, sort_keys=True)
+            json.dump(run_json, fh, indent=2, sort_keys=True)
         print(f"  Wrote run.json  ({processed} feature rows, "
               f"{len(self.run_json_groups)} sample key(s))")
 
@@ -2813,6 +2840,40 @@ class Aggregator:
     # ------------------------------------------------------------------
     # Stage 6 helpers
     # ------------------------------------------------------------------
+
+    def _unknown_amp_mode_block(self) -> Optional[dict]:
+        """
+        AC's adjacent unknown amplification mode regions, from the
+        consolidated gene list and BED dir (already under final sample names,
+        since deep rename runs before Stage 6).
+
+        Returns None, and run.json leaves the key out, if the regions could
+        not be worked out at all. A missing key then means "not known", the
+        same as for an archive built before this existed. It never aborts
+        the aggregation.
+        """
+        try:
+            gene_list = os.path.join(self.classif_dir,
+                                     f"{self.project_name}_gene_list.tsv")
+            bed_dir = os.path.join(self.classif_dir,
+                                   f"{self.project_name}_classification_bed_files")
+            beds = ([os.path.join(bed_dir, f) for f in os.listdir(bed_dir)
+                     if is_region_bed(f)] if os.path.isdir(bed_dir) else [])
+            block = unknown_amp_mode_regions(
+                [gene_list] if os.path.isfile(gene_list) else [], beds,
+                (row for rows in self.run_json_groups.values() for row in rows),
+                relative_to=self.results_dir)
+        except Exception as exc:  # never fail an aggregation over this
+            print(f"  Warning: could not read adjacent unknown amplification mode "
+                  f"regions ({type(exc).__name__}: {exc}); run.json leaves them out.")
+            return None
+        rep = block["report"]
+        print(f"  Adjacent unknown amplification mode regions: {rep['regions']} "
+              f"({rep['regions_without_bed']} without a BED, "
+              f"{len(rep['dropped_without_parent'])} dropped without an ecDNA/BFB parent)")
+        for skipped in rep["gene_lists_skipped"] + rep["beds_skipped"]:
+            print(f"  Warning: skipped {skipped['file']}: {skipped['error']}")
+        return block
 
     def _resolve_paths(self, row: dict, rec: Optional[SampleRecord]) -> None:
         """
@@ -2844,6 +2905,18 @@ class Aggregator:
             f"{self.project_name}_classification_bed_files")
         row["Feature BED file"] = self._resolve_from_dir(
             feat_bed_basename, bed_files_dir)
+        # AC names a feature's BED after its Feature ID. Deep rename renames
+        # the BED and patches the Feature ID, but the result table keeps AC's
+        # original path, so reaggregating a renamed project's output finds
+        # the old name in the path and no file under it. Fall back to the
+        # name AC would have given it under the final sample name.
+        if not_provided(row["Feature BED file"]):
+            feature_id = str(row.get("Feature ID", ""))
+            if effective_sname != sname and feature_id.startswith(sname + "_"):
+                feature_id = effective_sname + feature_id[len(sname):]
+            if feature_id and not not_provided(feature_id):
+                row["Feature BED file"] = self._resolve_from_dir(
+                    f"{feature_id}_intervals.bed", bed_files_dir)
 
         # ── CNV BED file ─────────────────────────────────────────────────
         # Always use the uncompressed copy placed by Stage 5.
